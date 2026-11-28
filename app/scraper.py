@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
@@ -11,7 +13,10 @@ from urllib.parse import urljoin
 import httpx
 from bs4 import BeautifulSoup, Tag
 
-from app import config
+from app import config, ebauction_scraper
+
+logger = logging.getLogger("equipbid.scraper")
+VALID_SOURCES = {"equipbid", "ebauction"}
 
 _ITEM_HREF_RE = re.compile(r"/auction/(\d+)/item/(\d+)")
 _AUCTION_HREF_RE = re.compile(r"^/auction/(\d+)(?:\?|$)")
@@ -278,6 +283,7 @@ def parse_lot_search_html(html: str, now_utc: Optional[datetime] = None) -> list
         items.append(
             {
                 "lot_key": lot_key,
+                "source": "equipbid",
                 "auction_id": auction_id,
                 "lot_number": lot_number,
                 "internal_lot_id": internal_lot_id,
@@ -384,6 +390,7 @@ def parse_auction_list_html(html: str, now_utc: Optional[datetime] = None) -> li
         auctions.append(
             {
                 "auction_id": auction_id,
+                "source": "equipbid",
                 "title": title,
                 "url": url,
                 "affiliate": affiliate,
@@ -481,7 +488,7 @@ def _build_lot_search_params(
     }
 
 
-async def scrape_search_lots(
+async def scrape_legacy_search_lots(
     keywords: str,
     zip_code: str = "",
     distance_radius: int = -1,
@@ -492,11 +499,17 @@ async def scrape_search_lots(
     max_pages: int = 2,
     include_shippable_out_of_range: bool = True,
 ) -> list[dict[str, Any]]:
-    """Fetch and parse item search results across 1..max_pages from /auction/search.
+    """Fetch and parse item search results across 1..max_pages from legacy /auction/search.
 
     When a ZIP + distance radius is active and ``include_shippable_out_of_range`` is True,
     a second pass queries all distances and merges any out-of-range lots that offer shipping.
     """
+    cleaned_auc_id = (auction_id or "").strip()
+    if cleaned_auc_id.lower().startswith(("legacy:", "equipbid:")):
+        cleaned_auc_id = cleaned_auc_id.split(":", 1)[1].strip()
+    elif cleaned_auc_id.lower().startswith("eb:"):
+        return []
+
     all_items: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
     page_limit = max(1, max_pages)
@@ -514,7 +527,7 @@ async def scrape_search_lots(
                 distance_radius=distance_radius,
                 min_bid=min_bid,
                 max_bid=max_bid,
-                auction_id=auction_id,
+                auction_id=cleaned_auc_id,
                 sort_field=sort_field,
             )
             resp = await client.get(f"{config.EQUIPBID_BASE_URL}/auction/search", params=params)
@@ -534,7 +547,7 @@ async def scrape_search_lots(
         has_radius_filter = (
             distance_radius > 0
             and bool((zip_code or "").strip())
-            and not (auction_id or "").strip()
+            and not cleaned_auc_id
         )
         if include_shippable_out_of_range and has_radius_filter:
             seen_shippable_pass: set[str] = set()
@@ -546,7 +559,7 @@ async def scrape_search_lots(
                     distance_radius=-1,
                     min_bid=min_bid,
                     max_bid=max_bid,
-                    auction_id=auction_id,
+                    auction_id=cleaned_auc_id,
                     sort_field=sort_field,
                 )
                 resp = await client.get(f"{config.EQUIPBID_BASE_URL}/auction/search", params=params)
@@ -572,6 +585,89 @@ async def scrape_search_lots(
     return all_items
 
 
+def _resolve_requested_sources(
+    sources: Optional[set[str]], auction_id: str = ""
+) -> list[str]:
+    cleaned_auc = (auction_id or "").strip().lower()
+    if cleaned_auc.startswith("eb:"):
+        return ["ebauction"]
+    if cleaned_auc.startswith(("equipbid:", "legacy:")):
+        return ["equipbid"]
+    if sources is None:
+        return ["equipbid", "ebauction"]
+    ordered = [src for src in ("equipbid", "ebauction") if src in sources]
+    return ordered or ["ebauction"]
+
+
+def _sort_merged_lots(items: list[dict[str, Any]], sort_field: str) -> list[dict[str, Any]]:
+    if sort_field == "bidlow":
+        return sorted(items, key=lambda it: float(it.get("current_bid") or 0.0))
+    if sort_field == "bidhigh":
+        return sorted(items, key=lambda it: -float(it.get("current_bid") or 0.0))
+    if sort_field == "title":
+        return sorted(items, key=lambda it: (it.get("title") or "").lower())
+    if sort_field == "close":
+        return sorted(items, key=lambda it: (it.get("closing_at") is None, it.get("closing_at") or ""))
+    return items
+
+
+async def scrape_search_lots(
+    keywords: str,
+    zip_code: str = "",
+    distance_radius: int = -1,
+    min_bid: Optional[float] = None,
+    max_bid: Optional[float] = None,
+    auction_id: str = "",
+    sort_field: str = "close",
+    max_pages: int = 2,
+    include_shippable_out_of_range: bool = True,
+    sources: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    """Fetch and merge lot search results across enabled Equip-Bid sources."""
+    active_sources = _resolve_requested_sources(sources, auction_id=auction_id)
+    coros = []
+    for src in active_sources:
+        fn = scrape_legacy_search_lots if src == "equipbid" else ebauction_scraper.scrape_ebauction_search_lots
+        coros.append(
+            fn(
+                keywords=keywords,
+                zip_code=zip_code,
+                distance_radius=distance_radius,
+                min_bid=min_bid,
+                max_bid=max_bid,
+                auction_id=auction_id,
+                sort_field=sort_field,
+                max_pages=max_pages,
+                include_shippable_out_of_range=include_shippable_out_of_range,
+            )
+        )
+
+    outcomes = await asyncio.gather(*coros, return_exceptions=True)
+    merged: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    errors: list[tuple[str, Exception]] = []
+    succeeded_sources = 0
+
+    for src, outcome in zip(active_sources, outcomes):
+        if isinstance(outcome, Exception):
+            errors.append((src, outcome))
+            logger.warning("Lot search failed for source '%s': %s", src, outcome)
+            continue
+        succeeded_sources += 1
+        for item in outcome:
+            lk = item["lot_key"]
+            if lk not in seen_keys:
+                seen_keys.add(lk)
+                merged.append(item)
+
+    if succeeded_sources == 0 and errors:
+        raise errors[0][1]
+
+    if succeeded_sources > 1:
+        return _sort_merged_lots(merged, sort_field)
+    return merged
+
+
 async def _fetch_auction_list_page(
     client: httpx.AsyncClient,
     *,
@@ -591,7 +687,7 @@ async def _fetch_auction_list_page(
 
 
 def extract_lot_ids_from_url(url_or_text: str) -> list[tuple[str, str]]:
-    """Extract deduplicated (auction_id, lot_number) pairs from Equip-Bid item URLs or text."""
+    """Extract deduplicated (auction_id, lot_number) pairs from legacy Equip-Bid item URLs or text."""
     results: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for match in _ITEM_HREF_RE.finditer(url_or_text or ""):
@@ -600,6 +696,16 @@ def extract_lot_ids_from_url(url_or_text: str) -> list[tuple[str, str]]:
             seen.add(pair)
             results.append(pair)
     return results
+
+
+def extract_lot_refs_from_url(url_or_text: str) -> list[dict[str, str]]:
+    """Extract lot references from both legacy equip-bid.com and new ebauction.com URLs."""
+    refs: list[dict[str, str]] = []
+    for auction_id, lot_number in extract_lot_ids_from_url(url_or_text):
+        refs.append({"source": "equipbid", "auction_id": auction_id, "lot_number": lot_number})
+    for item_id in ebauction_scraper.extract_ebauction_item_ids(url_or_text):
+        refs.append({"source": "ebauction", "item_id": item_id})
+    return refs
 
 
 def _extract_galleria_first_image(soup: BeautifulSoup) -> str:
@@ -718,6 +824,7 @@ def parse_single_lot_html(
 
     return {
         "lot_key": lot_key,
+        "source": "equipbid",
         "auction_id": str(auction_id),
         "lot_number": str(lot_number),
         "internal_lot_id": internal_lot_id,
@@ -751,13 +858,36 @@ async def scrape_single_lot(auction_id: str, lot_number: str) -> dict[str, Any]:
         return parse_single_lot_html(resp.text, auction_id=auction_id, lot_number=lot_number)
 
 
-async def scrape_live_auctions(
+async def scrape_tracked_lot(item: dict[str, Any]) -> dict[str, Any]:
+    """Refresh a tracked item by dispatching to either ebauction or legacy equip-bid."""
+    lot_key = str(item.get("lot_key") or "")
+    url = str(item.get("url") or "")
+    is_ebauction = (
+        item.get("source") == "ebauction"
+        or lot_key.startswith("eb:")
+        or "ebauction.com" in url.lower()
+    )
+    if is_ebauction:
+        item_id = str(item.get("internal_lot_id") or "").strip()
+        if not item_id and lot_key.startswith("eb:"):
+            item_id = lot_key[3:].strip()
+        if not item_id:
+            extracted = ebauction_scraper.extract_ebauction_item_ids(url)
+            if extracted:
+                item_id = extracted[0]
+        if not item_id:
+            raise ValueError(f"Could not determine ebauction item ID for tracked lot {lot_key}")
+        return await ebauction_scraper.scrape_ebauction_single_lot(item_id)
+    return await scrape_single_lot(item["auction_id"], item["lot_number"])
+
+
+async def scrape_legacy_live_auctions(
     zip_code: str = "",
     distance_radius: int = -1,
     sort_field: str = "end",
     include_shippable_out_of_range: bool = True,
 ) -> list[dict[str, Any]]:
-    """Fetch and parse live auctions from /auction/list, optionally merging shippable out-of-range sales."""
+    """Fetch and parse live auctions from legacy /auction/list, optionally merging shippable out-of-range sales."""
     async with httpx.AsyncClient(
         headers=_http_headers(),
         timeout=config.REQUEST_TIMEOUT_SECONDS,
@@ -785,3 +915,54 @@ async def scrape_live_auctions(
                     auction["out_of_range_shippable"] = True
                     auctions.append(auction)
         return auctions
+
+
+async def scrape_live_auctions(
+    zip_code: str = "",
+    distance_radius: int = -1,
+    sort_field: str = "end",
+    include_shippable_out_of_range: bool = True,
+    sources: Optional[set[str]] = None,
+) -> list[dict[str, Any]]:
+    """Fetch and merge live auctions across enabled Equip-Bid sources."""
+    active_sources = _resolve_requested_sources(sources)
+    coros = []
+    for src in active_sources:
+        fn = (
+            scrape_legacy_live_auctions
+            if src == "equipbid"
+            else ebauction_scraper.scrape_ebauction_live_auctions
+        )
+        coros.append(
+            fn(
+                zip_code=zip_code,
+                distance_radius=distance_radius,
+                sort_field=sort_field,
+                include_shippable_out_of_range=include_shippable_out_of_range,
+            )
+        )
+
+    outcomes = await asyncio.gather(*coros, return_exceptions=True)
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    errors: list[tuple[str, Exception]] = []
+    succeeded_sources = 0
+
+    for src, outcome in zip(active_sources, outcomes):
+        if isinstance(outcome, Exception):
+            errors.append((src, outcome))
+            logger.warning("Live auctions fetch failed for source '%s': %s", src, outcome)
+            continue
+        succeeded_sources += 1
+        for auc in outcome:
+            key = (auc.get("source") or src, str(auc["auction_id"]))
+            if key not in seen:
+                seen.add(key)
+                merged.append(auc)
+
+    if succeeded_sources == 0 and errors:
+        raise errors[0][1]
+
+    if succeeded_sources > 1 and sort_field == "end":
+        merged.sort(key=lambda a: (a.get("closing_at") is None, a.get("closing_at") or ""))
+    return merged

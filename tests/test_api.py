@@ -255,3 +255,64 @@ def test_add_manual_item_from_url(monkeypatch, tmp_path):
         manual_items = client.get("/api/items?manual_only=true").json()
         assert len(manual_items) == 2
         assert {i["lot_key"] for i in manual_items} == {"48423:12963", "48386:6003"}
+
+
+def test_ebauction_manual_url_and_source_settings(monkeypatch, tmp_path):
+    db_file = str(tmp_path / "eb_api_test.db")
+    monkeypatch.setattr(config, "DATABASE_PATH", db_file)
+
+    captured_auction_sources = []
+
+    async def fake_eb_single(item_id: str):
+        return {
+            "lot_key": f"eb:{item_id}",
+            "source": "ebauction",
+            "auction_id": "12516",
+            "lot_number": "1126",
+            "internal_lot_id": item_id,
+            "title": "New Site LED Headlamp",
+            "url": f"https://www.ebauction.com/item/headlamp-{item_id}",
+            "image_url": "https://cdn.example.com/h.webp",
+            "current_bid": 6.0,
+            "next_required_bid": 7.0,
+            "high_bidder": "",
+            "auction_title": "Home Improvement",
+            "affiliate": "Wizebuyz",
+            "location": "Kansas City, MO",
+            "category": "Lighting",
+            "shipping_info": "No Shipping",
+            "closing_time_raw": "11/28/2026 7:35 PM CST",
+            "closing_at": "2026-11-29T01:35:00Z",
+            "time_remaining_raw": "5h 00m",
+        }
+
+    async def fake_scrape_live_auctions(**kwargs):
+        captured_auction_sources.append(kwargs.get("sources"))
+        return []
+
+    monkeypatch.setattr("app.ebauction_scraper.scrape_ebauction_single_lot", fake_eb_single)
+    monkeypatch.setattr("app.scraper.scrape_live_auctions", fake_scrape_live_auctions)
+
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/items/from-url",
+            json={"url": "https://www.ebauction.com/item/led-headlamp-1665187", "watch": True},
+        )
+        assert res.status_code == 201
+        body = res.json()
+        assert body["count"] == 1
+        assert body["items"][0]["lot_key"] == "eb:1665187"
+        assert body["items"][0]["source"] == "ebauction"
+
+        settings = client.put(
+            "/api/settings",
+            json={"enable_legacy_equipbid": False, "enable_ebauction": True},
+        ).json()
+        assert settings["enable_legacy_equipbid"] is False
+        assert settings["enable_ebauction"] is True
+
+        client.get("/api/live-auctions")
+        assert captured_auction_sources[-1] == {"ebauction"}
+
+        client.get("/api/live-auctions?source=equipbid")
+        assert captured_auction_sources[-1] == {"equipbid"}

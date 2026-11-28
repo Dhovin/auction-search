@@ -31,6 +31,23 @@ def _format_duration_short(hours_float: float) -> str:
     return f"{minutes}m"
 
 
+def resolve_effective_sources(
+    source_filter: Optional[str], settings: dict[str, Any]
+) -> set[str]:
+    """Resolve active scraper sources from an explicit filter and Site-Wide Defaults."""
+    sf = (source_filter or "all").strip().lower()
+    if sf == "equipbid":
+        return {"equipbid"}
+    if sf == "ebauction":
+        return {"ebauction"}
+    sources: set[str] = set()
+    if settings.get("enable_legacy_equipbid", True):
+        sources.add("equipbid")
+    if settings.get("enable_ebauction", True):
+        sources.add("ebauction")
+    return sources or {"ebauction"}
+
+
 async def execute_saved_search(
     search_id: int,
     db_path: Optional[str] = None,
@@ -64,6 +81,7 @@ async def execute_saved_search(
     effective_search["distance_radius"] = effective_distance
     effective_search["exclude_words"] = combined_exclude
     effective_search["include_shippable_out_of_range"] = include_shippable
+    effective_sources = resolve_effective_sources(search.get("source"), settings)
 
     raw_items = await scraper.scrape_search_lots(
         keywords=search["keywords"],
@@ -75,6 +93,7 @@ async def execute_saved_search(
         sort_field=search.get("sort_field", "close"),
         max_pages=int(search.get("max_pages", 2)),
         include_shippable_out_of_range=include_shippable,
+        sources=effective_sources,
     )
 
     matched = [item for item in raw_items if scraper.filter_lot_item(item, effective_search)]
@@ -303,7 +322,7 @@ async def refresh_tracked_items(
         max_bid = parent_search.get("max_bid") if parent_search is not None else None
 
         try:
-            lot = await scraper.scrape_single_lot(item["auction_id"], item["lot_number"])
+            lot = await scraper.scrape_tracked_lot(item)
             stored_item, _ = database.upsert_matched_item(
                 lot, search_id=parent_search_id, db_path=db_path
             )

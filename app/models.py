@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 VALID_DISTANCES = {-1, 10, 25, 50, 75, 100, 150, 250}
 VALID_SORT_FIELDS = {"close", "relevancy", "bidlow", "bidhigh", "title"}
+SourceFilter = Literal["all", "equipbid", "ebauction"]
 ChannelType = Literal[
     "email",
     "discord",
@@ -30,6 +31,7 @@ class SavedSearchCreate(BaseModel):
     distance_radius: int = -1
     include_shippable_out_of_range: bool = True
     auction_id: str = Field(default="", max_length=32)
+    source: SourceFilter = "all"
     sort_field: str = "close"
     max_pages: int = Field(default=2, ge=1, le=10)
     check_interval_minutes: int = Field(default=30, ge=1, le=1440)
@@ -64,6 +66,7 @@ class SavedSearchUpdate(BaseModel):
     distance_radius: Optional[int] = None
     include_shippable_out_of_range: Optional[bool] = None
     auction_id: Optional[str] = Field(default=None, max_length=32)
+    source: Optional[SourceFilter] = None
     sort_field: Optional[str] = None
     max_pages: Optional[int] = Field(default=None, ge=1, le=10)
     check_interval_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
@@ -117,6 +120,8 @@ class SiteSettingsUpdate(BaseModel):
     default_closing_soon_hours: Optional[float] = Field(default=None, ge=0, le=168)
     include_shippable_out_of_range: Optional[bool] = None
     alert_batch_minutes: Optional[int] = Field(default=None, ge=0, le=120)
+    enable_legacy_equipbid: Optional[bool] = None
+    enable_ebauction: Optional[bool] = None
 
     @field_validator("default_zip_code")
     @classmethod

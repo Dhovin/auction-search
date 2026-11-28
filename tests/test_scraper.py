@@ -261,6 +261,7 @@ async def test_scrape_search_lots_includes_shippable_out_of_range(monkeypatch):
         distance_radius=50,
         max_pages=1,
         include_shippable_out_of_range=True,
+        sources={"equipbid"},
     )
     assert [i["lot_key"] for i in items] == ["100:1", "200:2"]
     assert items[1]["shipping_info"] == "Shipping Available"
@@ -274,6 +275,7 @@ async def test_scrape_search_lots_includes_shippable_out_of_range(monkeypatch):
         distance_radius=50,
         max_pages=1,
         include_shippable_out_of_range=False,
+        sources={"equipbid"},
     )
     assert [i["lot_key"] for i in items_local_only] == ["100:1"]
     assert len(FakeClient.calls) == 1
@@ -344,3 +346,52 @@ def test_parse_single_lot_html():
     lot_ship = scraper.parse_single_lot_html(html_ship_yes, "48386", "6003")
     assert lot_ship["shipping_info"] == "Shipping Available"
     assert lot_ship["closing_at"] == "2026-11-14T23:31:00Z"
+
+
+def test_extract_lot_refs_from_url_mixed():
+    text = """
+    https://www.equip-bid.com/auction/48423/item/12963
+    https://www.ebauction.com/item/miller-welder-1665187
+    """
+    assert scraper.extract_lot_refs_from_url(text) == [
+        {"source": "equipbid", "auction_id": "48423", "lot_number": "12963"},
+        {"source": "ebauction", "item_id": "1665187"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_dual_site_merge_and_graceful_partial_failure(monkeypatch):
+    async def fake_legacy(**kwargs):
+        return [
+            {
+                "lot_key": "48446:10",
+                "source": "equipbid",
+                "title": "Legacy Lathe",
+                "current_bid": 200.0,
+                "closing_at": "2026-12-02T01:00:00Z",
+            }
+        ]
+
+    async def fake_eb(**kwargs):
+        return [
+            {
+                "lot_key": "eb:1665187",
+                "source": "ebauction",
+                "title": "New Site Welder",
+                "current_bid": 50.0,
+                "closing_at": "2026-12-01T01:00:00Z",
+            }
+        ]
+
+    monkeypatch.setattr("app.scraper.scrape_legacy_search_lots", fake_legacy)
+    monkeypatch.setattr("app.ebauction_scraper.scrape_ebauction_search_lots", fake_eb)
+
+    merged = await scraper.scrape_search_lots(keywords="test", sort_field="close")
+    assert [i["lot_key"] for i in merged] == ["eb:1665187", "48446:10"]
+
+    async def failing_legacy(**kwargs):
+        raise RuntimeError("legacy site offline")
+
+    monkeypatch.setattr("app.scraper.scrape_legacy_search_lots", failing_legacy)
+    resilient = await scraper.scrape_search_lots(keywords="test")
+    assert [i["lot_key"] for i in resilient] == ["eb:1665187"]

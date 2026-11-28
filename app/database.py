@@ -54,6 +54,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 distance_radius INTEGER NOT NULL DEFAULT -1,
                 include_shippable_out_of_range INTEGER NOT NULL DEFAULT 1,
                 auction_id TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'all',
                 sort_field TEXT NOT NULL DEFAULT 'close',
                 max_pages INTEGER NOT NULL DEFAULT 2,
                 check_interval_minutes INTEGER NOT NULL DEFAULT 30,
@@ -68,6 +69,7 @@ def init_db(db_path: Optional[str] = None) -> None:
             CREATE TABLE IF NOT EXISTS matched_items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 lot_key TEXT NOT NULL UNIQUE,
+                source TEXT NOT NULL DEFAULT 'equipbid',
                 search_id INTEGER NULL REFERENCES saved_searches(id) ON DELETE SET NULL,
                 auction_id TEXT NOT NULL,
                 lot_number TEXT NOT NULL,
@@ -146,6 +148,18 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute(
                 "ALTER TABLE saved_searches ADD COLUMN include_shippable_out_of_range INTEGER NOT NULL DEFAULT 1"
             )
+        if "source" not in cols:
+            conn.execute(
+                "ALTER TABLE saved_searches ADD COLUMN source TEXT NOT NULL DEFAULT 'all'"
+            )
+        item_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(matched_items)").fetchall()
+        }
+        if "source" not in item_cols:
+            conn.execute(
+                "ALTER TABLE matched_items ADD COLUMN source TEXT NOT NULL DEFAULT 'equipbid'"
+            )
 
 
 DEFAULT_SITE_SETTINGS: dict[str, Any] = {
@@ -156,6 +170,8 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
     "default_closing_soon_hours": 4.0,
     "include_shippable_out_of_range": True,
     "alert_batch_minutes": 15,
+    "enable_legacy_equipbid": True,
+    "enable_ebauction": True,
 }
 
 
@@ -164,6 +180,7 @@ def _row_to_search(row: sqlite3.Row) -> dict[str, Any]:
     d["alert_on_new"] = bool(d["alert_on_new"])
     d["enabled"] = bool(d["enabled"])
     d["include_shippable_out_of_range"] = bool(d.get("include_shippable_out_of_range", 1))
+    d["source"] = d.get("source") or "all"
     return d
 
 
@@ -174,6 +191,9 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
     d["is_dismissed"] = bool(d["is_dismissed"])
     d["new_alert_sent"] = bool(d["new_alert_sent"])
     d["closing_soon_alert_sent"] = bool(d["closing_soon_alert_sent"])
+    d["source"] = d.get("source") or (
+        "ebauction" if str(d.get("lot_key", "")).startswith("eb:") else "equipbid"
+    )
     return d
 
 
@@ -215,9 +235,9 @@ def create_search(data: dict[str, Any], db_path: Optional[str] = None) -> dict[s
             INSERT INTO saved_searches (
                 name, keywords, must_include, exclude_words,
                 min_bid, max_bid, zip_code, distance_radius, include_shippable_out_of_range,
-                auction_id, sort_field, max_pages, check_interval_minutes,
+                auction_id, source, sort_field, max_pages, check_interval_minutes,
                 alert_on_new, closing_soon_hours, enabled, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["name"].strip(),
@@ -230,6 +250,7 @@ def create_search(data: dict[str, Any], db_path: Optional[str] = None) -> dict[s
                 int(data.get("distance_radius", -1)),
                 1 if data.get("include_shippable_out_of_range", True) else 0,
                 data.get("auction_id", "").strip(),
+                (data.get("source") or "all").strip(),
                 data.get("sort_field", "close"),
                 int(data.get("max_pages", 2)),
                 int(data.get("check_interval_minutes", 30)),
@@ -258,6 +279,7 @@ def update_search(
         "distance_radius",
         "include_shippable_out_of_range",
         "auction_id",
+        "source",
         "sort_field",
         "max_pages",
         "check_interval_minutes",
@@ -322,6 +344,10 @@ def upsert_matched_item(
     """Insert or update a matched lot. Returns (item_dict, is_new)."""
     now = utc_now_iso()
     lot_key = item["lot_key"]
+    item_source = (
+        item.get("source")
+        or ("ebauction" if str(lot_key).startswith("eb:") else "equipbid")
+    ).strip() or "equipbid"
     with get_connection(db_path) as conn:
         existing = conn.execute(
             "SELECT * FROM matched_items WHERE lot_key = ?", (lot_key,)
@@ -330,16 +356,17 @@ def upsert_matched_item(
             cur = conn.execute(
                 """
                 INSERT INTO matched_items (
-                    lot_key, search_id, auction_id, lot_number, internal_lot_id,
+                    lot_key, source, search_id, auction_id, lot_number, internal_lot_id,
                     title, url, image_url, current_bid, next_required_bid,
                     high_bidder, auction_title, affiliate, location, category,
                     shipping_info, closing_time_raw, closing_at, time_remaining_raw,
                     is_read, is_watched, is_dismissed, new_alert_sent,
                     closing_soon_alert_sent, first_seen_at, last_seen_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 0, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, 0, ?, ?)
                 """,
                 (
                     lot_key,
+                    item_source,
                     search_id,
                     item["auction_id"],
                     item["lot_number"],
@@ -372,7 +399,8 @@ def upsert_matched_item(
         conn.execute(
             """
             UPDATE matched_items
-            SET search_id = COALESCE(?, search_id),
+            SET source = ?,
+                search_id = COALESCE(?, search_id),
                 internal_lot_id = CASE WHEN ? != '' THEN ? ELSE internal_lot_id END,
                 title = ?,
                 url = ?,
@@ -394,6 +422,7 @@ def upsert_matched_item(
             WHERE id = ?
             """,
             (
+                item_source,
                 search_id,
                 item.get("internal_lot_id", ""),
                 item.get("internal_lot_id", ""),
