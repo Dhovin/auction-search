@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -54,7 +55,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 distance_radius INTEGER NOT NULL DEFAULT -1,
                 include_shippable_out_of_range INTEGER NOT NULL DEFAULT 1,
                 auction_id TEXT NOT NULL DEFAULT '',
-                source TEXT NOT NULL DEFAULT 'all',
+                source TEXT NOT NULL DEFAULT 'equipbid',
                 sort_field TEXT NOT NULL DEFAULT 'close',
                 max_pages INTEGER NOT NULL DEFAULT 2,
                 check_interval_minutes INTEGER NOT NULL DEFAULT 30,
@@ -150,7 +151,7 @@ def init_db(db_path: Optional[str] = None) -> None:
             )
         if "source" not in cols:
             conn.execute(
-                "ALTER TABLE saved_searches ADD COLUMN source TEXT NOT NULL DEFAULT 'all'"
+                "ALTER TABLE saved_searches ADD COLUMN source TEXT NOT NULL DEFAULT 'equipbid'"
             )
         item_cols = {
             row["name"]
@@ -160,6 +161,33 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute(
                 "ALTER TABLE matched_items ADD COLUMN source TEXT NOT NULL DEFAULT 'equipbid'"
             )
+        _migrate_ebauction_to_equipbid(conn)
+
+
+_EBAUCTION_ORIGIN_RE = re.compile(r"^https?://(?:www\.)?ebauction\.com", re.IGNORECASE)
+
+
+def _migrate_ebauction_to_equipbid(conn: sqlite3.Connection) -> None:
+    """Idempotently rewrite stored ebauction.com URLs and source labels to equip-bid.com."""
+    base_url = config.EQUIPBID_BASE_URL
+    for row in conn.execute(
+        "SELECT id, url FROM matched_items WHERE lower(url) LIKE '%ebauction.com%'"
+    ).fetchall():
+        new_url = _EBAUCTION_ORIGIN_RE.sub(base_url, row["url"])
+        if new_url != row["url"]:
+            conn.execute("UPDATE matched_items SET url = ? WHERE id = ?", (new_url, row["id"]))
+
+    for row in conn.execute(
+        "SELECT id, item_url FROM alert_logs WHERE lower(item_url) LIKE '%ebauction.com%'"
+    ).fetchall():
+        new_url = _EBAUCTION_ORIGIN_RE.sub(base_url, row["item_url"])
+        if new_url != row["item_url"]:
+            conn.execute("UPDATE alert_logs SET item_url = ? WHERE id = ?", (new_url, row["id"]))
+
+    conn.execute("UPDATE matched_items SET source = 'equipbid' WHERE source = 'ebauction'")
+    conn.execute(
+        "UPDATE saved_searches SET source = 'equipbid' WHERE source IN ('ebauction', 'all')"
+    )
 
 
 DEFAULT_SITE_SETTINGS: dict[str, Any] = {
@@ -170,8 +198,6 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
     "default_closing_soon_hours": 4.0,
     "include_shippable_out_of_range": True,
     "alert_batch_minutes": 15,
-    "enable_legacy_equipbid": True,
-    "enable_ebauction": True,
 }
 
 
@@ -180,7 +206,7 @@ def _row_to_search(row: sqlite3.Row) -> dict[str, Any]:
     d["alert_on_new"] = bool(d["alert_on_new"])
     d["enabled"] = bool(d["enabled"])
     d["include_shippable_out_of_range"] = bool(d.get("include_shippable_out_of_range", 1))
-    d["source"] = d.get("source") or "all"
+    d["source"] = d.get("source") or "equipbid"
     return d
 
 
@@ -191,9 +217,8 @@ def _row_to_item(row: sqlite3.Row) -> dict[str, Any]:
     d["is_dismissed"] = bool(d["is_dismissed"])
     d["new_alert_sent"] = bool(d["new_alert_sent"])
     d["closing_soon_alert_sent"] = bool(d["closing_soon_alert_sent"])
-    d["source"] = d.get("source") or (
-        "ebauction" if str(d.get("lot_key", "")).startswith("eb:") else "equipbid"
-    )
+    raw_source = d.get("source")
+    d["source"] = "equipbid" if not raw_source or raw_source == "ebauction" else raw_source
     return d
 
 
@@ -250,7 +275,7 @@ def create_search(data: dict[str, Any], db_path: Optional[str] = None) -> dict[s
                 int(data.get("distance_radius", -1)),
                 1 if data.get("include_shippable_out_of_range", True) else 0,
                 data.get("auction_id", "").strip(),
-                (data.get("source") or "all").strip(),
+                (data.get("source") or "equipbid").strip(),
                 data.get("sort_field", "close"),
                 int(data.get("max_pages", 2)),
                 int(data.get("check_interval_minutes", 30)),
@@ -344,10 +369,7 @@ def upsert_matched_item(
     """Insert or update a matched lot. Returns (item_dict, is_new)."""
     now = utc_now_iso()
     lot_key = item["lot_key"]
-    item_source = (
-        item.get("source")
-        or ("ebauction" if str(lot_key).startswith("eb:") else "equipbid")
-    ).strip() or "equipbid"
+    item_source = (item.get("source") or "equipbid").strip() or "equipbid"
     with get_connection(db_path) as conn:
         existing = conn.execute(
             "SELECT * FROM matched_items WHERE lot_key = ?", (lot_key,)

@@ -6,11 +6,10 @@ import os
 DATABASE_PATH: str = os.getenv("DATABASE_PATH", "data/auction_search.db")
 SCHEDULER_TICK_SECONDS: int = int(os.getenv("SCHEDULER_TICK_SECONDS", "60"))
 EQUIPBID_BASE_URL: str = os.getenv("EQUIPBID_BASE_URL", "https://www.equip-bid.com").rstrip("/")
-EBAUCTION_API_BASE_URL: str = os.getenv(
-    "EBAUCTION_API_BASE_URL", "https://admin-equip-bid-api.aeritech.com/api"
-).rstrip("/")
-EBAUCTION_WEB_BASE_URL: str = os.getenv(
-    "EBAUCTION_WEB_BASE_URL", "https://www.ebauction.com"
+EQUIPBID_API_BASE_URL: str = (
+    os.getenv("EQUIPBID_API_BASE_URL")
+    or os.getenv("EBAUCTION_API_BASE_URL")
+    or "https://admin-equip-bid-api.aeritech.com/api"
 ).rstrip("/")
 USER_AGENT: str = os.getenv(
     "USER_AGENT",

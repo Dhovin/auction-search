@@ -11,7 +11,7 @@ from typing import Any, Optional
 
 import httpx
 
-from app import database
+from app import config, database
 
 
 def _build_item_summary(item: dict[str, Any]) -> str:
@@ -68,7 +68,7 @@ def _send_smtp_message(
 
 
 def _send_smtp_sync(cfg: dict[str, Any], title: str, message: str, item: dict[str, Any]) -> None:
-    item_url = item.get("url") or "https://www.equip-bid.com/auction/list"
+    item_url = item.get("url") or config.EQUIPBID_BASE_URL
     image_url = item.get("image_url") or ""
     bid = float(item.get("current_bid") or 0.0)
 
@@ -124,7 +124,7 @@ def _format_batch_metadata(entries: list[dict[str, Any]]) -> dict[str, Any]:
     for idx, entry in enumerate(entries, start=1):
         item = entry["item"]
         tag = "CLOSING SOON" if entry.get("alert_type") == "closing_soon" else "NEW MATCH"
-        item_url = item.get("url") or "https://www.equip-bid.com/auction/list"
+        item_url = item.get("url") or config.EQUIPBID_BASE_URL
         lines.append(
             f"{idx}. [{tag}] {item.get('title', 'Equip-Bid Lot')}\n"
             f"   {_build_item_summary(item)}\n"
@@ -148,7 +148,7 @@ def _build_batch_email_html(title: str, entries: list[dict[str, Any]]) -> str:
         badge_bg = "#fef3c7" if is_closing else "#dbeafe"
         badge_fg = "#92400e" if is_closing else "#1e40af"
         badge_label = "CLOSING SOON" if is_closing else "NEW MATCH"
-        item_url = item.get("url") or "https://www.equip-bid.com/auction/list"
+        item_url = item.get("url") or config.EQUIPBID_BASE_URL
         image_url = item.get("image_url") or ""
         bid = float(item.get("current_bid") or 0.0)
         closing = item.get("closing_time_raw") or item.get("time_remaining_raw") or "N/A"
@@ -246,7 +246,7 @@ async def send_via_channel(
     """Deliver a single notification payload through the specified channel."""
     ctype = channel["channel_type"]
     cfg = channel.get("config") or {}
-    item_url = item.get("url") or "https://www.equip-bid.com/auction/list"
+    item_url = item.get("url") or config.EQUIPBID_BASE_URL
     image_url = item.get("image_url") or ""
     bid = float(item.get("current_bid") or 0.0)
 
@@ -422,7 +422,7 @@ async def send_batch_via_channel(
     cfg = channel.get("config") or {}
     batch_title = meta["title"]
     plain_msg = meta["plain_message"]
-    first_url = entries[0]["item"].get("url") or "https://www.equip-bid.com/auction/list"
+    first_url = entries[0]["item"].get("url") or config.EQUIPBID_BASE_URL
 
     if ctype == "email":
         html_body = _build_batch_email_html(batch_title, entries)
@@ -696,7 +696,7 @@ async def send_test_notification(
     sample_item = {
         "id": None,
         "title": "Test Alert: Miller Welder & Fabrication Lot",
-        "url": "https://www.equip-bid.com/auction/list",
+        "url": config.EQUIPBID_BASE_URL,
         "image_url": "",
         "current_bid": 45.00,
         "next_required_bid": 47.50,

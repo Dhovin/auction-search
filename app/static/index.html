@@ -13,7 +13,7 @@
         <div class="brand-logo">EB</div>
         <div>
           <h1>Equip-Bid Auction Monitor</h1>
-          <p class="subtitle">Automated lot search &amp; multi-channel alerts for equip-bid.com &amp; ebauction.com</p>
+          <p class="subtitle">Automated lot search &amp; multi-channel alerts for equip-bid.com</p>
         </div>
       </div>
 
@@ -108,7 +108,7 @@
         <form id="add-item-url-form" class="sidebar-card">
           <div class="sidebar-card-title">Track Specific Item URL</div>
           <div class="sidebar-stack">
-            <input type="text" id="manual-item-url" placeholder="Paste equip-bid.com or ebauction.com item URL..." required />
+            <input type="text" id="manual-item-url" placeholder="Paste equip-bid.com item URL..." required />
             <div class="sidebar-between-row">
               <label class="checkbox-row">
                 <input type="checkbox" id="manual-item-watch" checked />
@@ -166,14 +166,6 @@
               <input type="checkbox" id="global-include-shippable" checked />
               <span>+ Out-of-Range w/ Shipping</span>
             </label>
-            <label class="checkbox-row">
-              <input type="checkbox" id="global-enable-ebauction" checked />
-              <span>Search New Site (ebauction.com)</span>
-            </label>
-            <label class="checkbox-row">
-              <input type="checkbox" id="global-enable-legacy" checked />
-              <span>Search Legacy (equip-bid.com)</span>
-            </label>
             <button type="submit" id="btn-save-global-settings" class="btn btn-primary btn-sm">Save Defaults</button>
           </form>
         </details>
@@ -203,17 +195,12 @@
       <div class="panel-header">
         <div>
           <h2>Live Auctions</h2>
-          <p class="muted">Browse active sales from ebauction.com &amp; equip-bid.com and create item alerts inside any auction.</p>
+          <p class="muted">Browse active sales from equip-bid.com and create item alerts inside any auction.</p>
         </div>
       </div>
 
       <form id="live-auctions-form" class="toolbar">
         <div class="toolbar-filters">
-          <select id="auctions-source" title="Site Source">
-            <option value="all">All Enabled Sites</option>
-            <option value="ebauction">New Site (ebauction.com)</option>
-            <option value="equipbid">Legacy (equip-bid.com)</option>
-          </select>
           <input type="text" id="auctions-zip" placeholder="ZIP Code (e.g. 67214)" maxlength="10" />
           <select id="auctions-distance">
             <option value="-1">Any Distance</option>
@@ -380,15 +367,7 @@
           </div>
           <div class="form-group">
             <label for="search-auction-id">Specific Auction ID (optional)</label>
-            <input type="text" id="search-auction-id" placeholder="e.g. 48446 or 12516" />
-          </div>
-          <div class="form-group">
-            <label for="search-source">Site Source</label>
-            <select id="search-source">
-              <option value="all">All Enabled Sites</option>
-              <option value="ebauction">New Site (ebauction.com)</option>
-              <option value="equipbid">Legacy (equip-bid.com)</option>
-            </select>
+            <input type="text" id="search-auction-id" placeholder="e.g. 12652" />
           </div>
           <div class="form-group">
             <label for="search-sort">Sort Order</label>

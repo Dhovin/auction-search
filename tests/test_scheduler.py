@@ -94,11 +94,12 @@ def test_run_due_searches_10s_delay_and_refreshes_watched_items(monkeypatch, tmp
     # Add a watched item belonging to s1 (closing in 8m -> 1m tier) and a manual item
     database.upsert_matched_item(
         {
-            "lot_key": "5001:10",
+            "lot_key": "eb:500110",
             "auction_id": "5001",
             "lot_number": "10",
+            "internal_lot_id": "500110",
             "title": "Watched Miller TIG",
-            "url": "https://www.equip-bid.com/auction/5001/item/10",
+            "url": "https://www.equip-bid.com/item/watched-miller-tig-500110",
             "current_bid": 100.0,
             "closing_at": "2026-11-13T13:08:00Z",
         },
@@ -108,11 +109,12 @@ def test_run_due_searches_10s_delay_and_refreshes_watched_items(monkeypatch, tmp
     )
     database.upsert_matched_item(
         {
-            "lot_key": "5002:20",
+            "lot_key": "eb:500220",
             "auction_id": "5002",
             "lot_number": "20",
+            "internal_lot_id": "500220",
             "title": "Manual Item",
-            "url": "https://www.equip-bid.com/auction/5002/item/20",
+            "url": "https://www.equip-bid.com/item/manual-item-500220",
             "current_bid": 15.0,
             "closing_at": "2026-11-13T20:00:00Z",
         },
@@ -138,14 +140,15 @@ def test_run_due_searches_10s_delay_and_refreshes_watched_items(monkeypatch, tmp
         scraped_searches.append(kwargs["keywords"])
         return []
 
-    async def fake_scrape_single_lot(auction_id, lot_number):
-        scraped_lots.append(f"{auction_id}:{lot_number}")
+    async def fake_scrape_single_lot(item_id: str):
+        scraped_lots.append(item_id)
         return {
-            "lot_key": f"{auction_id}:{lot_number}",
-            "auction_id": auction_id,
-            "lot_number": lot_number,
+            "lot_key": f"eb:{item_id}",
+            "auction_id": "5001" if item_id == "500110" else "5002",
+            "lot_number": "10" if item_id == "500110" else "20",
+            "internal_lot_id": item_id,
             "title": "Watched Miller TIG",
-            "url": f"https://www.equip-bid.com/auction/{auction_id}/item/{lot_number}",
+            "url": f"https://www.equip-bid.com/item/item-{item_id}",
             "current_bid": 125.0,
             "closing_at": "2026-11-13T13:08:00Z",
         }
@@ -160,33 +163,33 @@ def test_run_due_searches_10s_delay_and_refreshes_watched_items(monkeypatch, tmp
     assert set(scraped_searches) == {"welder", "lathe"}
     assert sleep_calls.count(10.0) == 1  # between Search A and Search B
     # At 13:00: watched <10m item refreshed immediately; manual far-out item waits for 13:15
-    assert scraped_lots == ["5001:10"]
+    assert scraped_lots == ["500110"]
 
     # Also test 13:01:00 -> saved searches do NOT run, watched <10m item runs every 1 minute
     scraped_searches.clear()
     scraped_lots.clear()
     with database.get_connection(db_file) as conn:
-        conn.execute("UPDATE matched_items SET last_seen_at = '2026-11-13T13:00:05Z' WHERE lot_key = '5001:10'")
+        conn.execute("UPDATE matched_items SET last_seen_at = '2026-11-13T13:00:05Z' WHERE lot_key = 'eb:500110'")
     asyncio.run(
         scheduler.run_due_searches(
             db_path=db_file, now_utc=datetime(2026, 11, 13, 13, 1, 0, tzinfo=timezone.utc)
         )
     )
     assert scraped_searches == []
-    assert scraped_lots == ["5001:10"]
+    assert scraped_lots == ["500110"]
 
     # Simulate 13:15:00 with a watched item still active (closes 13:20:00) -> manual + watched both run
     scraped_searches.clear()
     scraped_lots.clear()
     with database.get_connection(db_file) as conn:
         conn.execute(
-            "UPDATE matched_items SET closing_at = '2026-11-13T13:20:00Z', last_seen_at = '2026-11-13T13:01:05Z' WHERE lot_key = '5001:10'"
+            "UPDATE matched_items SET closing_at = '2026-11-13T13:20:00Z', last_seen_at = '2026-11-13T13:01:05Z' WHERE lot_key = 'eb:500110'"
         )
     now_1315 = datetime(2026, 11, 13, 13, 15, 0, tzinfo=timezone.utc)
     asyncio.run(scheduler.run_due_searches(db_path=db_file, now_utc=now_1315))
 
     assert scraped_searches == []
-    assert set(scraped_lots) == {"5001:10", "5002:20"}
+    assert set(scraped_lots) == {"500110", "500220"}
 
 
 def test_scheduled_alert_batch_window_combines_items(monkeypatch, tmp_path):
@@ -307,8 +310,8 @@ def test_scheduled_alert_batch_window_combines_items(monkeypatch, tmp_path):
     assert smtp_instance.sendmail.call_count == 2
 
 
-def test_refresh_tracked_items_routes_both_sources(monkeypatch, tmp_path):
-    db_file = str(tmp_path / "dual_refresh_test.db")
+def test_refresh_tracked_items_skips_legacy_and_refreshes_active(monkeypatch, tmp_path):
+    db_file = str(tmp_path / "refresh_test.db")
     monkeypatch.setattr(config, "DATABASE_PATH", db_file)
     database.init_db(db_file)
 
@@ -318,6 +321,7 @@ def test_refresh_tracked_items_routes_both_sources(monkeypatch, tmp_path):
             "source": "equipbid",
             "auction_id": "48446",
             "lot_number": "10",
+            "internal_lot_id": "11010591",
             "title": "Legacy Item",
             "url": "https://www.equip-bid.com/auction/48446/item/10",
             "current_bid": 10.0,
@@ -330,12 +334,12 @@ def test_refresh_tracked_items_routes_both_sources(monkeypatch, tmp_path):
     database.upsert_matched_item(
         {
             "lot_key": "eb:1665187",
-            "source": "ebauction",
+            "source": "equipbid",
             "auction_id": "12516",
             "lot_number": "1126",
             "internal_lot_id": "1665187",
-            "title": "New Site Item",
-            "url": "https://www.ebauction.com/item/new-site-item-1665187",
+            "title": "Active Item",
+            "url": "https://www.equip-bid.com/item/active-item-1665187",
             "current_bid": 6.0,
             "closing_at": "2026-11-13T20:00:00Z",
         },
@@ -344,38 +348,23 @@ def test_refresh_tracked_items_routes_both_sources(monkeypatch, tmp_path):
         db_path=db_file,
     )
 
-    legacy_calls = []
-    eb_calls = []
+    fetched_ids = []
 
-    async def fake_legacy_single(auction_id, lot_number):
-        legacy_calls.append((auction_id, lot_number))
-        return {
-            "lot_key": f"{auction_id}:{lot_number}",
-            "source": "equipbid",
-            "auction_id": auction_id,
-            "lot_number": lot_number,
-            "title": "Legacy Item",
-            "url": f"https://www.equip-bid.com/auction/{auction_id}/item/{lot_number}",
-            "current_bid": 15.0,
-            "closing_at": "2026-11-13T20:00:00Z",
-        }
-
-    async def fake_eb_single(item_id):
-        eb_calls.append(item_id)
+    async def fake_single_lot(item_id: str):
+        fetched_ids.append(item_id)
         return {
             "lot_key": f"eb:{item_id}",
-            "source": "ebauction",
+            "source": "equipbid",
             "auction_id": "12516",
             "lot_number": "1126",
             "internal_lot_id": item_id,
-            "title": "New Site Item",
-            "url": f"https://www.ebauction.com/item/new-site-item-{item_id}",
+            "title": "Active Item",
+            "url": f"https://www.equip-bid.com/item/active-item-{item_id}",
             "current_bid": 9.0,
             "closing_at": "2026-11-13T20:00:00Z",
         }
 
-    monkeypatch.setattr("app.scraper.scrape_single_lot", fake_legacy_single)
-    monkeypatch.setattr("app.ebauction_scraper.scrape_ebauction_single_lot", fake_eb_single)
+    monkeypatch.setattr("app.scraper.scrape_single_lot", fake_single_lot)
 
     res = asyncio.run(
         scheduler.refresh_tracked_items(
@@ -384,6 +373,5 @@ def test_refresh_tracked_items_routes_both_sources(monkeypatch, tmp_path):
             now_utc=datetime(2026, 11, 13, 13, 0, 0, tzinfo=timezone.utc),
         )
     )
-    assert res["refreshed"] == 2
-    assert legacy_calls == [("48446", "10")]
-    assert eb_calls == ["1665187"]
+    assert res["refreshed"] == 1
+    assert fetched_ids == ["1665187"]

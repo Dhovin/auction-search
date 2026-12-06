@@ -16,8 +16,6 @@ const state = {
     default_closing_soon_hours: 4,
     include_shippable_out_of_range: true,
     alert_batch_minutes: 15,
-    enable_legacy_equipbid: true,
-    enable_ebauction: true,
   },
 };
 
@@ -180,13 +178,6 @@ const CHANNEL_SCHEMAS = {
     { key: "chat_id", label: "Telegram Chat ID *", type: "text", placeholder: "123456789" },
   ],
 };
-
-function sourceBadgeHtml(source) {
-  if (source === "ebauction") {
-    return '<span class="pill source-new">ebauction.com</span>';
-  }
-  return '<span class="pill source-legacy">equip-bid.com</span>';
-}
 
 function esc(str) {
   const div = document.createElement("div");
@@ -376,7 +367,7 @@ async function runAdhocLiveSearch() {
     toast("Type a keyword in the search box first (e.g. workstation)", "info");
     return;
   }
-  if (/\/auction\/\d+\/item\/\d+|(?:ebauction|equip-bid)\.com\/item\//i.test(q)) {
+  if (/(?:equip-bid|ebauction)\.com\/item(?:\/|\?)/i.test(q)) {
     try {
       await addManualItemByUrl(q, true);
       document.getElementById("filter-q").value = "";
@@ -430,8 +421,6 @@ function renderSiteSettings() {
   const closeEl = document.getElementById("global-closing-hours");
   const shipEl = document.getElementById("global-include-shippable");
   const batchEl = document.getElementById("global-alert-batch-minutes");
-  const legEl = document.getElementById("global-enable-legacy");
-  const ebEl = document.getElementById("global-enable-ebauction");
   if (zipEl) zipEl.value = s.default_zip_code || "";
   if (distEl) distEl.value = String(s.default_distance_radius ?? -1);
   if (excEl) excEl.value = s.global_exclude_words || "";
@@ -439,8 +428,6 @@ function renderSiteSettings() {
   if (closeEl) closeEl.value = s.default_closing_soon_hours ?? 4;
   if (shipEl) shipEl.checked = s.include_shippable_out_of_range !== false;
   if (batchEl) batchEl.value = s.alert_batch_minutes ?? 15;
-  if (legEl) legEl.checked = s.enable_legacy_equipbid !== false;
-  if (ebEl) ebEl.checked = s.enable_ebauction !== false;
   const badgeEl = document.getElementById("sidebar-defaults-badge");
   if (badgeEl) {
     const zip = (s.default_zip_code || "").trim();
@@ -481,8 +468,6 @@ async function saveSiteSettings() {
     default_closing_soon_hours: closingRaw === "" ? 0 : Number(closingRaw),
     include_shippable_out_of_range: document.getElementById("global-include-shippable").checked,
     alert_batch_minutes: batchRaw === "" ? 15 : Number(batchRaw),
-    enable_legacy_equipbid: document.getElementById("global-enable-legacy").checked,
-    enable_ebauction: document.getElementById("global-enable-ebauction").checked,
   };
   state.settings = await api("/api/settings", {
     method: "PUT",
@@ -546,7 +531,7 @@ function renderItems() {
     ? `<div class="row-card" style="grid-column:1/-1;align-items:center;">
          <div class="row-card-main">
            <strong>Live Search: "${esc(state.liveQuery)}"</strong>
-           <span class="muted"> &mdash; Showing ${itemsToRender.length} live lot(s) from enabled Equip-Bid sites</span>
+           <span class="muted"> &mdash; Showing ${itemsToRender.length} live lot(s) from equip-bid.com</span>
          </div>
          <div class="row-card-actions">
            <button type="button" class="btn btn-primary btn-sm" data-action="save-live-search">+ Save as Alert Rule</button>
@@ -567,12 +552,10 @@ function renderItems() {
       const hasShipping = (item.shipping_info || "").toLowerCase().includes("shipping available");
       const badgesHtml = isLive
         ? `<span class="pill unread">LIVE RESULT</span>
-           ${sourceBadgeHtml(item.source)}
            ${hasShipping ? '<span class="pill ok">SHIPPING AVAILABLE</span>' : ""}
            ${isClosingSoon ? '<span class="pill warn">CLOSING SOON</span>' : ""}`
         : `${!item.is_read ? '<span class="pill unread">NEW</span>' : ""}
            ${item.is_watched ? '<span class="pill ok">WATCHED</span>' : ""}
-           ${sourceBadgeHtml(item.source)}
            ${hasShipping ? '<span class="pill ok">SHIPPING AVAILABLE</span>' : ""}
            ${isClosingSoon ? '<span class="pill warn">CLOSING SOON</span>' : ""}
            ${isEnded ? '<span class="pill danger">ENDED</span>' : ""}
@@ -655,7 +638,6 @@ function renderSearches() {
               <h3>${esc(s.name)}</h3>
               <span class="pill ${s.enabled ? "ok" : "danger"}">${s.enabled ? "Enabled" : "Paused"}</span>
               <span class="pill">Every ${s.check_interval_minutes}m</span>
-              ${s.source === "ebauction" ? '<span class="pill source-new">ebauction.com only</span>' : (s.source === "equipbid" ? '<span class="pill source-legacy">equip-bid.com only</span>' : "")}
               ${s.auction_id ? `<span class="pill">Auction #${esc(s.auction_id)}</span>` : ""}
             </div>
             <p class="muted">
@@ -687,7 +669,7 @@ function renderSearches() {
 function renderAuctions() {
   const list = document.getElementById("live-auctions-list");
   if (!state.auctions.length) {
-    list.innerHTML = `<div class="empty-state">Click "Fetch Live Auctions" above to browse active sales from ebauction.com &amp; equip-bid.com.</div>`;
+    list.innerHTML = `<div class="empty-state">Click "Fetch Live Auctions" above to browse active sales from equip-bid.com.</div>`;
     return;
   }
 
@@ -701,7 +683,6 @@ function renderAuctions() {
           <div class="row-card-main">
             <div class="row-card-title">
               <h3><a href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${esc(a.title)}</a></h3>
-              ${sourceBadgeHtml(a.source)}
               <span class="pill ok">${esc(a.status)}</span>
               ${a.item_count_text ? `<span class="pill">${esc(a.item_count_text)}</span>` : ""}
               ${(a.shipping_info || "").toLowerCase().includes("shipping available")
@@ -717,7 +698,7 @@ function renderAuctions() {
             ${thumbs ? `<div class="auction-thumbs">${thumbs}</div>` : ""}
           </div>
           <div class="row-card-actions">
-            <button class="btn btn-primary btn-sm" data-auction-search="${esc(a.auction_id)}" data-auction-source="${esc(a.source || "equipbid")}" data-auction-title="${esc(a.title)}">
+            <button class="btn btn-primary btn-sm" data-auction-search="${esc(a.auction_id)}" data-auction-title="${esc(a.title)}">
               Setup Search in Auction
             </button>
             <a class="btn btn-secondary btn-sm" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">Open Auction</a>
@@ -823,7 +804,6 @@ function openSearchModal(existing = null, prefill = {}) {
   distSelect.value = existing ? String(existing.distance_radius) : "-1";
 
   document.getElementById("search-auction-id").value = existing ? existing.auction_id : (prefill.auction_id || "");
-  document.getElementById("search-source").value = existing ? (existing.source || "all") : (prefill.source || "all");
   document.getElementById("search-sort").value = existing ? existing.sort_field : "close";
   document.getElementById("search-interval").value = existing ? existing.check_interval_minutes : defInterval;
   document.getElementById("search-pages").value = existing ? existing.max_pages : 2;
@@ -867,7 +847,6 @@ function readSearchFormPayload() {
     distance_radius: Number(document.getElementById("search-distance").value),
     include_shippable_out_of_range: document.getElementById("search-include-shippable").checked,
     auction_id: document.getElementById("search-auction-id").value.trim(),
-    source: document.getElementById("search-source").value || "all",
     sort_field: document.getElementById("search-sort").value,
     check_interval_minutes: Number(document.getElementById("search-interval").value || 30),
     max_pages: Number(document.getElementById("search-pages").value || 2),
@@ -1285,7 +1264,6 @@ function initEvents() {
         distance_radius: String(payload.distance_radius),
         include_shippable_out_of_range: String(payload.include_shippable_out_of_range),
         auction_id: payload.auction_id,
-        source: payload.source || "all",
         sort_field: payload.sort_field,
         max_pages: "1",
       });
@@ -1372,10 +1350,9 @@ function initEvents() {
   document.getElementById("live-auctions-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const list = document.getElementById("live-auctions-list");
-    list.innerHTML = `<div class="empty-state">Loading live auctions from ebauction.com &amp; equip-bid.com...</div>`;
+    list.innerHTML = `<div class="empty-state">Loading live auctions from equip-bid.com...</div>`;
     try {
       const qs = new URLSearchParams({
-        source: document.getElementById("auctions-source").value || "all",
         zip_code: document.getElementById("auctions-zip").value.trim(),
         distance_radius: document.getElementById("auctions-distance").value,
         sort_field: document.getElementById("auctions-sort").value,
@@ -1394,7 +1371,6 @@ function initEvents() {
     if (!btn) return;
     openSearchModal(null, {
       auction_id: btn.dataset.auctionSearch,
-      source: btn.dataset.auctionSource || "all",
       name: `Auction #${btn.dataset.auctionSearch} Monitor`,
     });
   });

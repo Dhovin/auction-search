@@ -13,7 +13,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from app import database, ebauction_scraper, notifier, scheduler, scraper
+from app import database, notifier, scheduler, scraper
 from app.models import (
     ItemFlagUpdate,
     ManualItemAddRequest,
@@ -226,37 +226,24 @@ async def list_items(
 
 @app.post("/api/items/from-url", status_code=201)
 async def add_items_from_url(payload: ManualItemAddRequest) -> dict[str, Any]:
-    refs = scraper.extract_lot_refs_from_url(payload.url)
-    if not refs:
+    item_ids = scraper.extract_item_ids_from_url(payload.url)
+    if not item_ids:
         raise HTTPException(
             status_code=400,
             detail=(
-                "No valid item links found. Expected equip-bid.com or ebauction.com URLs like "
-                "https://www.equip-bid.com/auction/48423/item/12963 or "
-                "https://www.ebauction.com/item/some-item-1665187"
+                "No valid Equip-Bid item links found. Expected URLs like "
+                "https://www.equip-bid.com/item/some-item-1702298"
             ),
         )
     stored_items: list[dict[str, Any]] = []
-    for ref in refs:
-        if ref["source"] == "ebauction":
-            item_id = ref["item_id"]
-            try:
-                lot = await ebauction_scraper.scrape_ebauction_single_lot(item_id)
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Failed to fetch item eb:{item_id} from ebauction.com: {exc}",
-                ) from exc
-        else:
-            auction_id = ref["auction_id"]
-            lot_number = ref["lot_number"]
-            try:
-                lot = await scraper.scrape_single_lot(auction_id, lot_number)
-            except Exception as exc:
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Failed to fetch item {auction_id}:{lot_number} from Equip-Bid: {exc}",
-                ) from exc
+    for item_id in item_ids:
+        try:
+            lot = await scraper.scrape_single_lot(item_id)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to fetch item eb:{item_id} from equip-bid.com: {exc}",
+            ) from exc
         stored, _ = database.upsert_matched_item(
             lot, search_id=None, is_watched=payload.watch
         )
@@ -305,7 +292,6 @@ async def get_live_auctions(
     sort_field: str = "end",
     use_defaults: bool = True,
     include_shippable_out_of_range: Optional[bool] = None,
-    source: str = "all",
 ) -> list[dict[str, Any]]:
     settings = database.get_site_settings()
     effective_zip = zip_code.strip()
@@ -320,14 +306,12 @@ async def get_live_auctions(
         if include_shippable_out_of_range is not None
         else bool(settings.get("include_shippable_out_of_range", True))
     )
-    effective_sources = scheduler.resolve_effective_sources(source, settings)
     try:
         return await scraper.scrape_live_auctions(
             zip_code=effective_zip,
             distance_radius=effective_distance,
             sort_field=sort_field,
             include_shippable_out_of_range=effective_shippable,
-            sources=effective_sources,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to fetch live auctions: {exc}") from exc
@@ -346,7 +330,6 @@ async def get_live_search(
     sort_field: str = "close",
     max_pages: int = Query(default=1, ge=1, le=5),
     include_shippable_out_of_range: Optional[bool] = None,
-    source: str = "all",
 ) -> list[dict[str, Any]]:
     settings = database.get_site_settings()
     effective_zip = zip_code.strip() or str(settings.get("default_zip_code") or "").strip()
@@ -360,7 +343,6 @@ async def get_live_search(
         if include_shippable_out_of_range is not None
         else bool(settings.get("include_shippable_out_of_range", True))
     )
-    effective_sources = scheduler.resolve_effective_sources(source, settings)
     combined_exclude = ", ".join(
         part.strip()
         for part in (exclude_words, str(settings.get("global_exclude_words") or ""))
@@ -377,7 +359,6 @@ async def get_live_search(
             sort_field=sort_field,
             max_pages=max_pages,
             include_shippable_out_of_range=effective_shippable,
-            sources=effective_sources,
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Failed to search Equip-Bid: {exc}") from exc
