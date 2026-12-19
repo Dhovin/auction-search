@@ -12,6 +12,7 @@ const state = {
     default_zip_code: "",
     default_distance_radius: -1,
     global_exclude_words: "",
+    global_exclude_use_regex: false,
     default_check_interval_minutes: 30,
     default_closing_soon_hours: 4,
     include_shippable_out_of_range: true,
@@ -412,11 +413,55 @@ async function loadChannels() {
   renderChannels();
 }
 
+function updateGlobalExcludeUi() {
+  const useRegex = Boolean(document.getElementById("global-exclude-use-regex")?.checked);
+  const labelEl = document.getElementById("global-exclude-label");
+  const inputEl = document.getElementById("global-exclude");
+  if (labelEl) {
+    labelEl.textContent = useRegex ? "Global Exclude Pattern (Regex)" : "Global Exclude Words";
+  }
+  if (inputEl) {
+    inputEl.placeholder = useRegex ? "e.g. \\b(broken|parts only)\\b" : "e.g. broken, parts only";
+    inputEl.classList.toggle("input-mono", useRegex);
+  }
+}
+
+function updateSearchFilterUi() {
+  const useRegex = Boolean(document.getElementById("search-use-regex")?.checked);
+  const mustLabel = document.getElementById("search-must-include-label");
+  const excLabel = document.getElementById("search-exclude-label");
+  const mustInput = document.getElementById("search-must-include");
+  const excInput = document.getElementById("search-exclude");
+  const hintEl = document.getElementById("search-regex-hint");
+  if (mustLabel) {
+    mustLabel.textContent = useRegex
+      ? "Must Include Pattern (Regex)"
+      : "Must Include Words (comma-separated, matches ANY)";
+  }
+  if (excLabel) {
+    excLabel.textContent = useRegex
+      ? "Exclude Pattern (Regex)"
+      : "Exclude Words (comma-separated)";
+  }
+  if (mustInput) {
+    mustInput.placeholder = useRegex ? "e.g. \\b(miller|lincoln)\\b" : "e.g. miller, lincoln";
+    mustInput.classList.toggle("input-mono", useRegex);
+  }
+  if (excInput) {
+    excInput.placeholder = useRegex ? "e.g. \\b(broken|parts|cart)\\b" : "e.g. broken, parts, cart";
+    excInput.classList.toggle("input-mono", useRegex);
+  }
+  if (hintEl) {
+    hintEl.classList.toggle("hidden", !useRegex);
+  }
+}
+
 function renderSiteSettings() {
   const s = state.settings || {};
   const zipEl = document.getElementById("global-zip");
   const distEl = document.getElementById("global-distance");
   const excEl = document.getElementById("global-exclude");
+  const excRegexEl = document.getElementById("global-exclude-use-regex");
   const intEl = document.getElementById("global-interval");
   const closeEl = document.getElementById("global-closing-hours");
   const shipEl = document.getElementById("global-include-shippable");
@@ -424,6 +469,8 @@ function renderSiteSettings() {
   if (zipEl) zipEl.value = s.default_zip_code || "";
   if (distEl) distEl.value = String(s.default_distance_radius ?? -1);
   if (excEl) excEl.value = s.global_exclude_words || "";
+  if (excRegexEl) excRegexEl.checked = Boolean(s.global_exclude_use_regex);
+  updateGlobalExcludeUi();
   if (intEl) intEl.value = s.default_check_interval_minutes ?? 30;
   if (closeEl) closeEl.value = s.default_closing_soon_hours ?? 4;
   if (shipEl) shipEl.checked = s.include_shippable_out_of_range !== false;
@@ -464,6 +511,7 @@ async function saveSiteSettings() {
     default_zip_code: document.getElementById("global-zip").value.trim(),
     default_distance_radius: Number(document.getElementById("global-distance").value),
     global_exclude_words: document.getElementById("global-exclude").value.trim(),
+    global_exclude_use_regex: Boolean(document.getElementById("global-exclude-use-regex")?.checked),
     default_check_interval_minutes: Number(document.getElementById("global-interval").value || 30),
     default_closing_soon_hours: closingRaw === "" ? 0 : Number(closingRaw),
     include_shippable_out_of_range: document.getElementById("global-include-shippable").checked,
@@ -638,6 +686,7 @@ function renderSearches() {
               <h3>${esc(s.name)}</h3>
               <span class="pill ${s.enabled ? "ok" : "danger"}">${s.enabled ? "Enabled" : "Paused"}</span>
               <span class="pill">Every ${s.check_interval_minutes}m</span>
+              ${s.use_regex ? '<span class="pill">REGEX</span>' : ""}
               ${s.auction_id ? `<span class="pill">Auction #${esc(s.auction_id)}</span>` : ""}
             </div>
             <p class="muted">
@@ -787,6 +836,8 @@ function openSearchModal(existing = null, prefill = {}) {
   document.getElementById("search-keywords").value = existing ? existing.keywords : (prefill.keywords || "");
   document.getElementById("search-must-include").value = existing ? existing.must_include : "";
   document.getElementById("search-exclude").value = existing ? existing.exclude_words : "";
+  document.getElementById("search-use-regex").checked = existing ? Boolean(existing.use_regex) : false;
+  updateSearchFilterUi();
   document.getElementById("search-min-bid").value = existing && existing.min_bid != null ? existing.min_bid : "";
   document.getElementById("search-max-bid").value = existing && existing.max_bid != null ? existing.max_bid : "";
 
@@ -841,6 +892,7 @@ function readSearchFormPayload() {
     keywords: document.getElementById("search-keywords").value.trim(),
     must_include: document.getElementById("search-must-include").value.trim(),
     exclude_words: document.getElementById("search-exclude").value.trim(),
+    use_regex: Boolean(document.getElementById("search-use-regex").checked),
     min_bid: minVal === "" ? null : Number(minVal),
     max_bid: maxVal === "" ? null : Number(maxVal),
     zip_code: document.getElementById("search-zip").value.trim(),
@@ -1073,6 +1125,9 @@ function initEvents() {
   document.getElementById("btn-add-search").addEventListener("click", () => openSearchModal());
   document.getElementById("btn-refresh-alerts").addEventListener("click", () => loadAlerts());
 
+  document.getElementById("global-exclude-use-regex")?.addEventListener("change", updateGlobalExcludeUi);
+  document.getElementById("search-use-regex")?.addEventListener("change", updateSearchFilterUi);
+
   document.getElementById("global-defaults-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const btn = document.getElementById("btn-save-global-settings");
@@ -1260,6 +1315,7 @@ function initEvents() {
         keywords: payload.keywords,
         must_include: payload.must_include,
         exclude_words: payload.exclude_words,
+        use_regex: String(payload.use_regex),
         zip_code: payload.zip_code,
         distance_radius: String(payload.distance_radius),
         include_shippable_out_of_range: String(payload.include_shippable_out_of_range),

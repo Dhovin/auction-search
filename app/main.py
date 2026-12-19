@@ -22,6 +22,7 @@ from app.models import (
     SavedSearchCreate,
     SavedSearchUpdate,
     SiteSettingsUpdate,
+    validate_regex_pattern,
 )
 
 logging.basicConfig(
@@ -123,7 +124,20 @@ async def get_settings() -> dict[str, Any]:
 
 @app.put("/api/settings")
 async def update_settings(payload: SiteSettingsUpdate) -> dict[str, Any]:
-    return database.update_site_settings(payload.model_dump(exclude_unset=True))
+    updates = payload.model_dump(exclude_unset=True)
+    current = database.get_site_settings()
+    effective_use_regex = bool(
+        updates.get("global_exclude_use_regex", current.get("global_exclude_use_regex", False))
+    )
+    effective_pattern = updates.get(
+        "global_exclude_words", current.get("global_exclude_words", "")
+    )
+    if effective_use_regex:
+        try:
+            validate_regex_pattern(str(effective_pattern or ""), "global_exclude_words")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return database.update_site_settings(updates)
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +178,19 @@ async def create_search(payload: SavedSearchCreate) -> dict[str, Any]:
 
 @app.put("/api/searches/{search_id}")
 async def update_search(search_id: int, payload: SavedSearchUpdate) -> dict[str, Any]:
+    existing = database.get_search(search_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Saved search not found")
     updates = payload.model_dump(exclude_unset=True)
+    effective_use_regex = bool(updates.get("use_regex", existing.get("use_regex", False)))
+    effective_must_include = updates.get("must_include", existing.get("must_include", ""))
+    effective_exclude_words = updates.get("exclude_words", existing.get("exclude_words", ""))
+    if effective_use_regex:
+        try:
+            validate_regex_pattern(str(effective_must_include or ""), "must_include")
+            validate_regex_pattern(str(effective_exclude_words or ""), "exclude_words")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     updated = database.update_search(search_id, updates)
     if not updated:
         raise HTTPException(status_code=404, detail="Saved search not found")
@@ -322,6 +348,7 @@ async def get_live_search(
     keywords: str = Query(..., min_length=1),
     must_include: str = "",
     exclude_words: str = "",
+    use_regex: bool = False,
     min_bid: Optional[float] = None,
     max_bid: Optional[float] = None,
     zip_code: str = "",
@@ -331,6 +358,12 @@ async def get_live_search(
     max_pages: int = Query(default=1, ge=1, le=5),
     include_shippable_out_of_range: Optional[bool] = None,
 ) -> list[dict[str, Any]]:
+    if use_regex:
+        try:
+            validate_regex_pattern(must_include, "must_include")
+            validate_regex_pattern(exclude_words, "exclude_words")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     settings = database.get_site_settings()
     effective_zip = zip_code.strip() or str(settings.get("default_zip_code") or "").strip()
     effective_distance = (
@@ -342,11 +375,6 @@ async def get_live_search(
         include_shippable_out_of_range
         if include_shippable_out_of_range is not None
         else bool(settings.get("include_shippable_out_of_range", True))
-    )
-    combined_exclude = ", ".join(
-        part.strip()
-        for part in (exclude_words, str(settings.get("global_exclude_words") or ""))
-        if part and part.strip()
     )
     try:
         items = await scraper.scrape_search_lots(
@@ -365,7 +393,10 @@ async def get_live_search(
 
     filter_cfg = {
         "must_include": must_include,
-        "exclude_words": combined_exclude,
+        "exclude_words": exclude_words,
+        "use_regex": use_regex,
+        "global_exclude_words": str(settings.get("global_exclude_words") or "").strip(),
+        "global_exclude_use_regex": bool(settings.get("global_exclude_use_regex", False)),
         "min_bid": min_bid,
         "max_bid": max_bid,
     }

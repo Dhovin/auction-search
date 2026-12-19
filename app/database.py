@@ -49,6 +49,7 @@ def init_db(db_path: Optional[str] = None) -> None:
                 keywords TEXT NOT NULL,
                 must_include TEXT NOT NULL DEFAULT '',
                 exclude_words TEXT NOT NULL DEFAULT '',
+                use_regex INTEGER NOT NULL DEFAULT 0,
                 min_bid REAL NULL,
                 max_bid REAL NULL,
                 zip_code TEXT NOT NULL DEFAULT '',
@@ -153,6 +154,10 @@ def init_db(db_path: Optional[str] = None) -> None:
             conn.execute(
                 "ALTER TABLE saved_searches ADD COLUMN source TEXT NOT NULL DEFAULT 'equipbid'"
             )
+        if "use_regex" not in cols:
+            conn.execute(
+                "ALTER TABLE saved_searches ADD COLUMN use_regex INTEGER NOT NULL DEFAULT 0"
+            )
         item_cols = {
             row["name"]
             for row in conn.execute("PRAGMA table_info(matched_items)").fetchall()
@@ -194,6 +199,7 @@ DEFAULT_SITE_SETTINGS: dict[str, Any] = {
     "default_zip_code": "",
     "default_distance_radius": -1,
     "global_exclude_words": "",
+    "global_exclude_use_regex": False,
     "default_check_interval_minutes": 30,
     "default_closing_soon_hours": 4.0,
     "include_shippable_out_of_range": True,
@@ -206,6 +212,7 @@ def _row_to_search(row: sqlite3.Row) -> dict[str, Any]:
     d["alert_on_new"] = bool(d["alert_on_new"])
     d["enabled"] = bool(d["enabled"])
     d["include_shippable_out_of_range"] = bool(d.get("include_shippable_out_of_range", 1))
+    d["use_regex"] = bool(d.get("use_regex", 0))
     d["source"] = d.get("source") or "equipbid"
     return d
 
@@ -258,17 +265,18 @@ def create_search(data: dict[str, Any], db_path: Optional[str] = None) -> dict[s
         cur = conn.execute(
             """
             INSERT INTO saved_searches (
-                name, keywords, must_include, exclude_words,
+                name, keywords, must_include, exclude_words, use_regex,
                 min_bid, max_bid, zip_code, distance_radius, include_shippable_out_of_range,
                 auction_id, source, sort_field, max_pages, check_interval_minutes,
                 alert_on_new, closing_soon_hours, enabled, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data["name"].strip(),
                 data["keywords"].strip(),
                 data.get("must_include", "").strip(),
                 data.get("exclude_words", "").strip(),
+                1 if data.get("use_regex", False) else 0,
                 data.get("min_bid"),
                 data.get("max_bid"),
                 data.get("zip_code", "").strip(),
@@ -298,6 +306,7 @@ def update_search(
         "keywords",
         "must_include",
         "exclude_words",
+        "use_regex",
         "min_bid",
         "max_bid",
         "zip_code",
@@ -317,7 +326,7 @@ def update_search(
     for key, val in updates.items():
         if key not in allowed:
             continue
-        if key in {"alert_on_new", "enabled", "include_shippable_out_of_range"}:
+        if key in {"alert_on_new", "enabled", "include_shippable_out_of_range", "use_regex"}:
             val = 1 if val else 0
         elif isinstance(val, str):
             val = val.strip()

@@ -83,14 +83,88 @@ def test_filter_lot_item():
         "category": "Metal Fabrication",
         "current_bid": 225.0,
     }
+    # Comma-separated must_include matches ANY (OR)
     assert scraper.filter_lot_item(
         item,
-        {"must_include": "miller, mig", "exclude_words": "broken, parts", "min_bid": 100, "max_bid": 300},
+        {"must_include": "miller, lincoln", "exclude_words": "broken, parts", "min_bid": 100, "max_bid": 300},
     )
+    assert scraper.filter_lot_item(item, {"must_include": "hobart, fabrication"})
+    assert not scraper.filter_lot_item(item, {"must_include": "lincoln, hobart"})
     assert not scraper.filter_lot_item(item, {"exclude_words": "spool"})
     assert not scraper.filter_lot_item(item, {"must_include": "tig"})
     assert not scraper.filter_lot_item(item, {"max_bid": 200})
     assert not scraper.filter_lot_item(item, {"min_bid": 250})
+
+
+def test_filter_lot_item_regex():
+    welder = {
+        "title": "Miller MIG 211 Welder with Spool Gun",
+        "category": "Metal Fabrication",
+        "current_bid": 225.0,
+    }
+    alarm = {
+        "title": "Home Alarm Monitor with Spring Mount",
+        "category": "Electronics",
+        "current_bid": 40.0,
+    }
+
+    # Case-insensitive alternation and lookahead AND
+    assert scraper.filter_lot_item(welder, {"must_include": r"\b(intel|miller)\b", "use_regex": True})
+    assert scraper.filter_lot_item(welder, {"must_include": r"(?=.*miller)(?=.*mig)", "use_regex": True})
+    assert not scraper.filter_lot_item(welder, {"must_include": r"(?=.*miller)(?=.*tig)", "use_regex": True})
+    # Category matching in must_include
+    assert scraper.filter_lot_item(welder, {"must_include": r"metal\s+fab", "use_regex": True})
+    # Word-boundary exclusion avoids false positives ("alarm" / "spring")
+    assert scraper.filter_lot_item(alarm, {"exclude_words": r"\b(arm|ring)\b", "use_regex": True})
+    assert not scraper.filter_lot_item(alarm, {"exclude_words": r"\bmount\b", "use_regex": True})
+
+
+def test_filter_lot_item_global_exclude_independent():
+    item_with_wattage = {
+        "title": "Dell Workstation 750W Power Supply",
+        "category": "Computers",
+        "current_bid": 80.0,
+    }
+    item_laptop = {
+        "title": "Dell Precision Laptop 65W",
+        "category": "Computers",
+        "current_bid": 120.0,
+    }
+
+    # Per-search word mode + global regex containing comma quantifier {2,4}
+    cfg = {
+        "must_include": "dell, hp",
+        "exclude_words": "laptop",
+        "use_regex": False,
+        "global_exclude_words": r"\b\d{3,4}w\b",
+        "global_exclude_use_regex": True,
+    }
+    assert not scraper.filter_lot_item(item_with_wattage, cfg)
+    assert not scraper.filter_lot_item(item_laptop, cfg)
+
+    # Reverse mixed mode: per-search regex + global word list
+    cfg_reverse = {
+        "must_include": r"\bdell\b",
+        "exclude_words": r"\b\d{3,4}w\b",
+        "use_regex": True,
+        "global_exclude_words": "laptop, tablet",
+        "global_exclude_use_regex": False,
+    }
+    assert not scraper.filter_lot_item(item_with_wattage, cfg_reverse)
+    assert not scraper.filter_lot_item(item_laptop, cfg_reverse)
+    assert scraper.filter_lot_item(
+        {"title": "Dell Precision 3630", "category": "Computers", "current_bid": 100.0},
+        cfg_reverse,
+    )
+
+
+def test_filter_lot_item_invalid_regex_fails_safely():
+    item = {"title": "Miller Welder", "category": "Tools", "current_bid": 50.0}
+    assert not scraper.filter_lot_item(item, {"must_include": "[unclosed", "use_regex": True})
+    assert scraper.filter_lot_item(item, {"exclude_words": "[unclosed", "use_regex": True})
+    assert scraper.filter_lot_item(
+        item, {"global_exclude_words": "[unclosed", "global_exclude_use_regex": True}
+    )
 
 
 def test_extract_item_ids_from_url():

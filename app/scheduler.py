@@ -53,16 +53,16 @@ async def execute_saved_search(
         if search_dist != -1
         else int(settings.get("default_distance_radius", -1))
     )
-    combined_exclude = ", ".join(
-        part.strip()
-        for part in (search.get("exclude_words", ""), settings.get("global_exclude_words", ""))
-        if part and str(part).strip()
-    )
     include_shippable = bool(search.get("include_shippable_out_of_range", True))
     effective_search = dict(search)
     effective_search["zip_code"] = effective_zip
     effective_search["distance_radius"] = effective_distance
-    effective_search["exclude_words"] = combined_exclude
+    effective_search["global_exclude_words"] = str(
+        settings.get("global_exclude_words") or ""
+    ).strip()
+    effective_search["global_exclude_use_regex"] = bool(
+        settings.get("global_exclude_use_regex", False)
+    )
     effective_search["include_shippable_out_of_range"] = include_shippable
 
     raw_items = await scraper.scrape_search_lots(

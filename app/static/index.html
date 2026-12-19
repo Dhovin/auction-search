@@ -145,8 +145,12 @@
               </label>
             </div>
             <label class="sidebar-field">
-              <span>Global Exclude Words</span>
+              <span id="global-exclude-label">Global Exclude Words</span>
               <input type="text" id="global-exclude" maxlength="500" placeholder="e.g. broken, parts only" />
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" id="global-exclude-use-regex" />
+              <span>Use Regex for Global Exclude</span>
             </label>
             <div class="sidebar-two-col">
               <label class="sidebar-field">
@@ -333,12 +337,21 @@
             <input type="text" id="search-keywords" required placeholder="e.g. welder" />
           </div>
           <div class="form-group">
-            <label for="search-must-include">Must Include Words (comma-separated)</label>
+            <label for="search-must-include" id="search-must-include-label">Must Include Words (comma-separated, matches ANY)</label>
             <input type="text" id="search-must-include" placeholder="e.g. miller, lincoln" />
           </div>
           <div class="form-group">
-            <label for="search-exclude">Exclude Words (comma-separated)</label>
+            <label for="search-exclude" id="search-exclude-label">Exclude Words (comma-separated)</label>
             <input type="text" id="search-exclude" placeholder="e.g. broken, parts, cart" />
+          </div>
+          <div class="form-group form-group-full">
+            <label class="checkbox-row">
+              <input type="checkbox" id="search-use-regex" />
+              <span>Use Regex for Must Include &amp; Exclude (case-insensitive)</span>
+            </label>
+            <div id="search-regex-hint" class="field-hint hidden">
+              Python regex (case-insensitive): use <code>|</code> for OR (e.g. <code>\b(intel|amd)\b</code>), <code>\b</code> for word boundaries, and <code>(?=.*a)(?=.*b)</code> for AND.
+            </div>
           </div>
           <div class="form-group">
             <label for="search-min-bid">Min Current Bid ($)</label>

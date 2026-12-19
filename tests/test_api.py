@@ -332,3 +332,186 @@ def test_init_db_migrates_ebauction_urls_to_equipbid(tmp_path):
 
     searches = database.list_searches(db_path=db_file)
     assert searches[0]["source"] == "equipbid"
+
+
+def test_regex_validation_and_mixed_global_exclude(monkeypatch, tmp_path):
+    db_file = str(tmp_path / "regex_test.db")
+    monkeypatch.setattr(config, "DATABASE_PATH", db_file)
+
+    async def fake_scrape_search_lots(**kwargs):
+        return [
+            {
+                "lot_key": "eb:2001",
+                "auction_id": "100",
+                "lot_number": "1",
+                "title": "Dell Workstation Intel Xeon",
+                "url": "https://www.equip-bid.com/item/dell-workstation-intel-xeon-2001",
+                "current_bid": 100.0,
+            },
+            {
+                "lot_key": "eb:2002",
+                "auction_id": "100",
+                "lot_number": "2",
+                "title": "HP Alarm Monitor Spring Arm",
+                "url": "https://www.equip-bid.com/item/hp-alarm-monitor-spring-arm-2002",
+                "current_bid": 40.0,
+            },
+            {
+                "lot_key": "eb:2003",
+                "auction_id": "100",
+                "lot_number": "3",
+                "title": "Dell Workstation 750W PSU",
+                "url": "https://www.equip-bid.com/item/dell-workstation-750w-psu-2003",
+                "current_bid": 25.0,
+            },
+            {
+                "lot_key": "eb:2004",
+                "auction_id": "100",
+                "lot_number": "4",
+                "title": "AMD Workstation Ryzen",
+                "url": "https://www.equip-bid.com/item/amd-workstation-ryzen-2004",
+                "current_bid": 120.0,
+            },
+        ]
+
+    monkeypatch.setattr("app.scraper.scrape_search_lots", fake_scrape_search_lots)
+
+    with TestClient(app) as client:
+        # Invalid regex on search create -> 422
+        bad_create = client.post(
+            "/api/searches",
+            json={
+                "name": "Bad Regex",
+                "keywords": "workstation",
+                "must_include": "[unclosed",
+                "use_regex": True,
+            },
+        )
+        assert bad_create.status_code == 422
+
+        # Invalid regex on settings -> 422
+        bad_settings = client.put(
+            "/api/settings",
+            json={"global_exclude_words": "(unclosed", "global_exclude_use_regex": True},
+        )
+        assert bad_settings.status_code == 422
+
+        # Valid global regex with comma quantifier {3,4}
+        ok_settings = client.put(
+            "/api/settings",
+            json={"global_exclude_words": r"\b\d{3,4}w\b", "global_exclude_use_regex": True},
+        )
+        assert ok_settings.status_code == 200
+        assert ok_settings.json()["global_exclude_use_regex"] is True
+
+        # Partial settings update omitting global_exclude_use_regex still validates
+        bad_partial_settings = client.put(
+            "/api/settings",
+            json={"global_exclude_words": "[bad"},
+        )
+        assert bad_partial_settings.status_code == 422
+
+        # Live search invalid regex -> 400
+        bad_live = client.get(
+            "/api/live-search",
+            params={"keywords": "workstation", "must_include": "[bad", "use_regex": "true"},
+        )
+        assert bad_live.status_code == 400
+
+        # Live search valid regex + independent global regex
+        live = client.get(
+            "/api/live-search",
+            params={
+                "keywords": "workstation",
+                "must_include": r"\b(intel|amd)\b",
+                "exclude_words": r"\barm\b",
+                "use_regex": "true",
+            },
+        )
+        assert live.status_code == 200
+        assert {it["lot_key"] for it in live.json()} == {"eb:2001", "eb:2004"}
+
+        # Create word-mode search with pattern invalid as regex, then reject flipping use_regex=True
+        word_search = client.post(
+            "/api/searches",
+            json={
+                "name": "Word Search",
+                "keywords": "workstation",
+                "must_include": "[literal",
+                "use_regex": False,
+            },
+        ).json()
+        flip_fail = client.put(
+            f"/api/searches/{word_search['id']}",
+            json={"use_regex": True},
+        )
+        assert flip_fail.status_code == 422
+
+        # Create valid regex search & test partial PUT rejecting invalid pattern
+        regex_search = client.post(
+            "/api/searches",
+            json={
+                "name": "Regex Workstations",
+                "keywords": "workstation",
+                "must_include": r"\b(intel|amd)\b",
+                "exclude_words": r"\balarm\b",
+                "use_regex": True,
+                "run_immediately": True,
+            },
+        )
+        assert regex_search.status_code == 201
+        created = regex_search.json()
+        assert created["use_regex"] is True
+        assert created["last_run_result"]["matched"] == 2
+
+        partial_bad = client.put(
+            f"/api/searches/{created['id']}",
+            json={"exclude_words": "(oops"},
+        )
+        assert partial_bad.status_code == 422
+
+
+def test_init_db_adds_use_regex_without_modifying_existing_rows(tmp_path):
+    import sqlite3
+
+    db_file = str(tmp_path / "migrate_regex.db")
+    with sqlite3.connect(db_file) as conn:
+        conn.execute(
+            """
+            CREATE TABLE saved_searches (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                keywords TEXT NOT NULL,
+                must_include TEXT NOT NULL DEFAULT '',
+                exclude_words TEXT NOT NULL DEFAULT '',
+                min_bid REAL NULL,
+                max_bid REAL NULL,
+                zip_code TEXT NOT NULL DEFAULT '',
+                distance_radius INTEGER NOT NULL DEFAULT -1,
+                auction_id TEXT NOT NULL DEFAULT '',
+                sort_field TEXT NOT NULL DEFAULT 'close',
+                max_pages INTEGER NOT NULL DEFAULT 2,
+                check_interval_minutes INTEGER NOT NULL DEFAULT 30,
+                alert_on_new INTEGER NOT NULL DEFAULT 1,
+                closing_soon_hours REAL NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_at TEXT NULL,
+                last_match_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO saved_searches (name, keywords, must_include, exclude_words, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("Workstation", "workstation", "intel,amd", "Laptop", "2026-11-28T10:00:00Z"),
+        )
+
+    database.init_db(db_file)
+    searches = database.list_searches(db_path=db_file)
+    assert len(searches) == 1
+    assert searches[0]["must_include"] == "intel,amd"
+    assert searches[0]["exclude_words"] == "Laptop"
+    assert searches[0]["use_regex"] is False

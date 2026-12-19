@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Optional
 
 import httpx
@@ -229,20 +230,67 @@ def _split_csv_terms(raw: str) -> list[str]:
     return [term.strip().lower() for term in (raw or "").split(",") if term.strip()]
 
 
+@lru_cache(maxsize=256)
+def _compile_regex(pattern: str) -> re.Pattern[str]:
+    return re.compile(pattern, re.IGNORECASE)
+
+
+def _matches_must_include(searchable: str, raw_filter: str, *, use_regex: bool) -> bool:
+    cleaned = (raw_filter or "").strip()
+    if not cleaned:
+        return True
+    if use_regex:
+        try:
+            return _compile_regex(cleaned).search(searchable) is not None
+        except re.error as exc:
+            logger.warning("Invalid must_include regex %r: %s", cleaned, exc)
+            return False
+    terms = _split_csv_terms(cleaned)
+    if not terms:
+        return True
+    searchable_lower = searchable.lower()
+    return any(term in searchable_lower for term in terms)
+
+
+def _matches_exclude(title: str, raw_filter: str, *, use_regex: bool) -> bool:
+    cleaned = (raw_filter or "").strip()
+    if not cleaned:
+        return False
+    if use_regex:
+        try:
+            return _compile_regex(cleaned).search(title) is not None
+        except re.error as exc:
+            logger.warning("Invalid exclude regex %r: %s", cleaned, exc)
+            return False
+    terms = _split_csv_terms(cleaned)
+    if not terms:
+        return False
+    title_lower = title.lower()
+    return any(term in title_lower for term in terms)
+
+
 def filter_lot_item(item: dict[str, Any], search_config: dict[str, Any]) -> bool:
-    """Apply saved-search local filters (must_include, exclude_words, min_bid, max_bid)."""
-    title_lower = (item.get("title") or "").lower()
-    searchable = f"{title_lower} {(item.get('category') or '').lower()}"
+    """Apply saved-search local filters (must_include, exclude_words, global_exclude_words, min_bid, max_bid)."""
+    title = item.get("title") or ""
+    searchable = f"{title} {item.get('category') or ''}"
+    use_regex = bool(search_config.get("use_regex", False))
 
-    must_terms = _split_csv_terms(search_config.get("must_include", ""))
-    for term in must_terms:
-        if term not in searchable:
-            return False
+    if not _matches_must_include(
+        searchable, search_config.get("must_include", ""), use_regex=use_regex
+    ):
+        return False
 
-    exclude_terms = _split_csv_terms(search_config.get("exclude_words", ""))
-    for term in exclude_terms:
-        if term in title_lower:
-            return False
+    if _matches_exclude(
+        title, search_config.get("exclude_words", ""), use_regex=use_regex
+    ):
+        return False
+
+    if _matches_exclude(
+        title,
+        search_config.get("global_exclude_words", ""),
+        use_regex=bool(search_config.get("global_exclude_use_regex", False)),
+    ):
+        return False
 
     bid = float(item.get("current_bid") or 0.0)
     min_bid = search_config.get("min_bid")
